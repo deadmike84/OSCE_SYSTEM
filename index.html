@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OSCE System - Cloud Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; overflow-x: hidden; }
+        .tab-active { border-bottom: 2px solid #2563eb; color: #1e40af; font-weight: bold; background-color: #eff6ff; }
+        .video-container { background: #000; width: 100%; height: 480px; display: flex; align-items: center; justify-content: center; border-radius: 8px; overflow: hidden; position: relative; }
+        #video-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: white; background: #1f2937; z-index: 10; }
+        
+        /* Style Zegara */
+        .clock-container { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; background-color: #0f172a; color: white; font-family: 'Courier New', Courier, monospace; }
+        .time-display { font-size: 25vw; font-weight: bold; line-height: 1; text-shadow: 0 10px 30px rgba(0,0,0,0.5); transition: color 0.3s; }
+        .status-display { font-size: 3vw; letter-spacing: 0.5em; text-transform: uppercase; margin-bottom: 2vh; color: #94a3b8; }
+        .state-ready { color: #f8fafc; }
+        .state-running { color: #4ade80; }
+        .state-warning { color: #fbbf24; animation: pulse 2s infinite; }
+        .state-ended { color: #ef4444; animation: blink 1s infinite; }
+        
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.8; } 100% { opacity: 1; } }
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+    </style>
+</head>
+<body>
+
+    <!-- ========================================================= -->
+    <!-- EKRAN 1: WYBÓR TRYBU (ROLE SWITCHER) -->
+    <!-- ========================================================= -->
+    <div id="screen-selector" class="min-h-screen flex items-center justify-center bg-gray-100 p-4">
+        <div class="bg-white p-8 rounded-xl shadow-2xl max-w-lg w-full text-center border-t-4 border-blue-600">
+            <h1 class="text-3xl font-bold mb-2 text-gray-800">System OSCE</h1>
+            <p class="text-gray-500 mb-8">Synchronizacja w Chmurze (Firebase)</p>
+            
+            <div id="auth-loading" class="text-blue-600 font-bold animate-pulse mb-6">Łączenie z bazą danych...</div>
+            <div id="auth-error" class="hidden text-red-600 font-bold mb-6 bg-red-50 p-3 rounded">
+                Brak połączenia z chmurą! Sprawdź klucze i ustawienia Firestore.
+            </div>
+
+            <div id="role-buttons" class="hidden space-y-4">
+                <button onclick="initMode('panel')" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 px-6 rounded-lg shadow-md transition transform hover:-translate-y-1">
+                    💻 Uruchom Panel Egzaminatora
+                </button>
+                <button onclick="initMode('clock')" class="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-4 px-6 rounded-lg shadow-md transition transform hover:-translate-y-1">
+                    ⏱️ Uruchom Ekran Zegara (Stacja)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- EKRAN 2: PANEL GŁÓWNY EGZAMINATORA -->
+    <!-- ========================================================= -->
+    <div id="screen-panel" class="hidden min-h-screen p-6">
+        <div class="max-w-7xl mx-auto bg-white shadow-lg rounded-lg overflow-hidden border border-gray-200">
+            <div class="bg-blue-800 text-white p-4 flex justify-between items-center">
+                <h1 class="text-2xl font-bold">Centrum Sterowania OSCE</h1>
+                <div class="text-xs bg-green-500 px-2 py-1 rounded shadow-inner">Online (Cloud Sync)</div>
+            </div>
+
+            <div class="flex border-b border-gray-200 bg-gray-50 overflow-x-auto">
+                <button onclick="switchTab('exam-tab', this)" class="px-6 py-3 tab-active transition whitespace-nowrap">Egzamin i Nagrywanie</button>
+                <button onclick="switchTab('creator-tab', this)" class="px-6 py-3 text-gray-500 hover:text-blue-600 hover:bg-gray-100 transition whitespace-nowrap">Checklisty (Chmura)</button>
+                <button onclick="switchTab('clock-tab', this)" class="px-6 py-3 text-gray-500 hover:text-blue-600 hover:bg-gray-100 transition whitespace-nowrap">Zegary Globalne</button>
+                <button onclick="location.reload()" class="ml-auto px-6 py-3 text-red-500 hover:text-red-700 transition whitespace-nowrap font-bold">Wyjdź</button>
+            </div>
+
+            <!-- ZAKŁADKA 1: EGZAMIN -->
+            <div id="exam-tab" class="p-6 grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div class="xl:col-span-2">
+                    <div class="mb-4 flex flex-col sm:flex-row gap-2 items-end">
+                        <div class="flex-grow w-full">
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Strumień MistServer (HLS URL)</label>
+                            <input type="text" id="stream-url" class="w-full p-2 border border-gray-300 rounded text-sm" value="http://localhost:8080/hls/stanowisko1/index.m3u8">
+                        </div>
+                        <button onclick="loadStream()" class="w-full sm:w-auto bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-2 px-4 rounded transition h-[38px]">Załaduj Wideo</button>
+                    </div>
+
+                    <div class="video-container">
+                        <div id="video-placeholder">Wpisz URL strumienia i kliknij "Załaduj"</div>
+                        <video id="video-element" class="w-full h-full object-contain hidden" controls autoplay muted crossorigin="anonymous"></video>
+                        <div id="rec-indicator" class="hidden absolute top-4 right-4 bg-red-600 text-white px-3 py-1 rounded-full animate-pulse font-bold flex items-center gap-2 z-20 shadow-lg border border-red-800">
+                            <div class="w-3 h-3 bg-white rounded-full"></div> REC (Lokalnie)
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-gray-50 p-6 rounded border border-gray-200 flex flex-col h-full">
+                    <div id="start-panel">
+                        <h2 class="text-xl font-bold mb-4 text-gray-800">Nowy Egzamin</h2>
+                        
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Student</label>
+                        <input type="text" id="student-name" class="w-full p-2 border border-gray-300 rounded mb-4" placeholder="np. Jan Kowalski">
+                        
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Procedura (z bazy online)</label>
+                        <select id="exam-checklist-select" class="w-full p-2 border border-gray-300 rounded mb-6 bg-white">
+                            <option value="">Ładowanie...</option>
+                        </select>
+
+                        <button onclick="startExam()" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-4 rounded transition shadow-md">
+                            START (Nagrywanie)
+                        </button>
+                    </div>
+
+                    <div id="active-panel" class="hidden flex flex-col flex-grow">
+                        <div class="mb-4 pb-4 border-b border-gray-200">
+                            <span class="text-gray-500 text-sm">Trwa egzamin:</span>
+                            <h3 class="text-xl font-bold text-gray-900" id="current-student-display">---</h3>
+                            <div class="text-2xl font-mono font-bold text-blue-600 mt-2" id="exam-timer">00:00</div>
+                        </div>
+
+                        <div class="flex-grow overflow-y-auto mb-4">
+                            <h4 class="font-bold text-sm mb-2 text-gray-700" id="active-checklist-title">Checklista</h4>
+                            <div class="space-y-2 text-sm" id="active-checklist-container"></div>
+                        </div>
+
+                        <button onclick="stopExam()" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded transition mt-auto shadow-md">
+                            ZAKOŃCZ I POBIERZ
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ZAKŁADKA 2: CHECKLISTY -->
+            <div id="creator-tab" class="p-6 hidden">
+                <h2 class="text-2xl font-bold mb-6 text-gray-800">Baza Procedur w Chmurze</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                    <div class="bg-gray-50 p-6 rounded border border-gray-200">
+                        <h3 class="font-bold text-lg mb-4 text-blue-800">Kreator</h3>
+                        <input type="text" id="new-cl-title" placeholder="Tytuł procedury..." class="w-full p-2 border border-gray-300 rounded mb-4 font-bold shadow-sm">
+                        
+                        <div class="flex gap-2 mb-4">
+                            <input type="text" id="new-cl-item" placeholder="Krok do wykonania..." class="w-full p-2 border border-gray-300 rounded text-sm shadow-sm" onkeypress="if(event.key === 'Enter') addChecklistItem()">
+                            <button onclick="addChecklistItem()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded font-bold shadow-sm">+</button>
+                        </div>
+
+                        <ul id="new-cl-list" class="space-y-2 mb-6 min-h-[150px] bg-white p-3 border border-gray-200 rounded shadow-inner"></ul>
+
+                        <button onclick="saveChecklist()" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-2 rounded shadow-md">
+                            Wyślij do Chmury Firebase
+                        </button>
+                    </div>
+
+                    <div>
+                        <h3 class="font-bold text-lg mb-4 text-blue-800">Zapisane na serwerze</h3>
+                        <div id="saved-checklists-container" class="space-y-3 max-h-[400px] overflow-y-auto pr-2">
+                            <p class="text-gray-500 animate-pulse">Pobieranie danych...</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ZAKŁADKA 3: ZEGAR GLOBALNY -->
+            <div id="clock-tab" class="p-6 hidden">
+                <div class="text-center max-w-2xl mx-auto">
+                    <h2 class="text-3xl font-bold mb-2 text-gray-800">Sterowanie Zegarem Globalnym</h2>
+                    <p class="text-gray-500 mb-8">Wszystkie urządzenia w "Trybie Zegara" zareagują na Twoje komendy natychmiast.</p>
+                    
+                    <div class="bg-white p-8 rounded-xl border border-gray-200 shadow-sm mb-6">
+                        <div class="grid grid-cols-2 gap-6 mb-8">
+                            <div>
+                                <label class="block text-sm font-bold text-gray-700 mb-2">Czas trwania (minuty)</label>
+                                <input type="number" id="clock-duration" value="10" min="1" class="w-full p-4 border-2 border-blue-200 rounded text-2xl text-center font-bold text-blue-800">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-bold text-gray-700 mb-2">Sygnał końcowy (minuty)</label>
+                                <input type="number" id="clock-warning" value="1" min="0" class="w-full p-4 border-2 border-yellow-200 rounded text-2xl text-center font-bold text-yellow-800">
+                            </div>
+                        </div>
+
+                        <div class="flex flex-col sm:flex-row gap-4 justify-center">
+                            <button onclick="sendClockCommand('START')" class="w-full sm:w-1/3 bg-green-600 hover:bg-green-700 text-white font-bold py-4 rounded-lg shadow-lg text-lg transform hover:-translate-y-1 transition">
+                                START
+                            </button>
+                            <button onclick="sendClockCommand('STOP')" class="w-full sm:w-1/3 bg-red-600 hover:bg-red-700 text-white font-bold py-4 rounded-lg shadow-lg text-lg transform hover:-translate-y-1 transition">
+                                STOP
+                            </button>
+                            <button onclick="sendClockCommand('RESET')" class="w-full sm:w-1/3 bg-gray-600 hover:bg-gray-700 text-white font-bold py-4 rounded-lg shadow-lg text-lg transform hover:-translate-y-1 transition">
+                                RESETUJ
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- EKRAN 3: ZEGAR ŚCIENNY (STUDENT) -->
+    <!-- ========================================================= -->
+    <div id="screen-clock" class="hidden clock-container">
+        <button id="audio-unlock" onclick="unlockAudio()" class="absolute top-4 left-4 bg-slate-800 text-white px-6 py-3 rounded-lg text-sm font-sans border border-slate-600 shadow-xl hover:bg-slate-700 transition z-50 animate-pulse">
+            🔊 Włącz powiadomienia dźwiękowe na tym tablecie
+        </button>
+        <button onclick="location.reload()" class="absolute top-4 right-4 text-slate-500 hover:text-white font-sans text-sm z-50">Zakończ</button>
+
+        <div id="status-text" class="status-display font-sans">ŁĄCZENIE Z BAZĄ...</div>
+        <div id="time-text" class="time-display state-ready">00:00</div>
+    </div>
+
+    <!-- SKRYPTY (FIREBASE + LOGIKA) -->
+    <script type="module">
+        // Importy Firebase (wersja 11.6.1 wg standardów)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, setDoc, onSnapshot, getDocs, addDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- KONFIGURACJA FIREBASE ---
+        let firebaseConfig;
+        let appId = 'osce-global-system';
+        
+        try {
+            // Środowisko Preview tutaj na czacie (jeśli używane przez podgląd Canvas)
+            firebaseConfig = JSON.parse(__firebase_config);
+            if (typeof __app_id !== 'undefined') appId = __app_id;
+        } catch (e) {
+            // MIKOŁAJ: To wykona się u Ciebie lokalnie lub na Twoim hostingu po wgraniu pliku!
+            console.log("Używam Twojej prywatnej konfiguracji Firebase.");
+            firebaseConfig = {
+                apiKey: "AIzaSyBkmONr0BnoU9Q-2mMBC8_SRDenMi1Cwk8",
+                authDomain: "egzaminyosce.firebaseapp.com",
+                projectId: "egzaminyosce",
+                storageBucket: "egzaminyosce.firebasestorage.app",
+                messagingSenderId: "469409879293",
+                appId: "1:469409879293:web:4f8594338f43806e3f5a94",
+                measurementId: "G-67N8HW6E31"
+            };
+        }
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        let currentUser = null;
+
+        // Bazy Danych Ścieżki (Strict Paths)
+        const checklistsCol = collection(db, 'artifacts', appId, 'public', 'data', 'checklists');
+        const clockDoc = doc(db, 'artifacts', appId, 'public', 'data', 'system_state', 'global_clock');
+
+        // --- INICJALIZACJA I AUTORYZACJA ---
+        async function initApp() {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth); // Logowanie niezbędne do korzystania z bazy
+                }
+            } catch (err) {
+                console.error("Błąd autoryzacji:", err);
+                document.getElementById('auth-loading').classList.add('hidden');
+                document.getElementById('auth-error').classList.remove('hidden');
+                // Odblokujmy przyciski, by zobaczył błąd po kliknięciu
+                document.getElementById('role-buttons').classList.remove('hidden'); 
+            }
+        }
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                currentUser = user;
+                document.getElementById('auth-loading').classList.add('hidden');
+                document.getElementById('auth-error').classList.add('hidden');
+                document.getElementById('role-buttons').classList.remove('hidden');
+                console.log("Zalogowano do Firebase (UID):", user.uid);
+            }
+        });
+
+        initApp();
+
+        window.savedChecklists = [];
+        let tempChecklistItems = [];
+
+        // --- PRZEŁĄCZANIE TRYBÓW ---
+        window.initMode = function(mode) {
+            document.getElementById('screen-selector').classList.add('hidden');
+            if (mode === 'panel') {
+                document.getElementById('screen-panel').classList.remove('hidden');
+                startPanelListeners();
+            } else if (mode === 'clock') {
+                document.getElementById('screen-clock').classList.remove('hidden');
+                startClockListeners();
+            }
+        };
+
+        window.switchTab = function(tabId, btn) {
+            ['exam-tab', 'creator-tab', 'clock-tab'].forEach(id => document.getElementById(id).classList.add('hidden'));
+            document.getElementById(tabId).classList.remove('hidden');
+            document.querySelectorAll('.tab-active').forEach(el => {
+                el.classList.remove('tab-active', 'bg-eff6ff');
+                el.classList.add('text-gray-500');
+            });
+            btn.classList.add('tab-active');
+            btn.classList.remove('text-gray-500');
+            if(tabId === 'exam-tab') refreshExamChecklistDropdown();
+        };
+
+        // =========================================================
+        // LOGIKA PANELU EGZAMINATORA
+        // =========================================================
+        function startPanelListeners() {
+            if(!currentUser) {
+                document.getElementById('saved-checklists-container').innerHTML = '<p class="text-red-500">Brak połączenia z bazą danych.</p>';
+                return;
+            }
+            
+            onSnapshot(checklistsCol, (snapshot) => {
+                window.savedChecklists = [];
+                snapshot.forEach(docSnap => {
+                    window.savedChecklists.push({ id: docSnap.id, ...docSnap.data() });
+                });
+                renderSavedChecklists();
+                refreshExamChecklistDropdown();
+            }, (error) => {
+                console.error("Błąd pobierania checklist:", error);
+            });
+        }
+
+        // --- KREATOR CHECKLIST (Firebase) ---
+        window.addChecklistItem = function() {
+            const input = document.getElementById('new-cl-item');
+            const val = input.value.trim();
+            if(!val) return;
+            tempChecklistItems.push(val);
+            input.value = '';
+            renderTempChecklist();
+        };
+
+        window.removeTempItem = function(index) {
+            tempChecklistItems.splice(index, 1);
+            renderTempChecklist();
+        };
+
+        function renderTempChecklist() {
+            document.getElementById('new-cl-list').innerHTML = tempChecklistItems.map((item, i) => `
+                <li class="flex justify-between items-center bg-gray-50 p-2 rounded text-sm border border-gray-100">
+                    <span>${i+1}. ${item}</span>
+                    <button onclick="removeTempItem(${i})" class="text-red-500 font-bold hover:text-red-700 px-2">X</button>
+                </li>
+            `).join('');
+        }
+
+        window.saveChecklist = async function() {
+            if(!currentUser) return alert('Błąd: Brak połączenia z chmurą! Sprawdź ustawienia Firebase.');
+            
+            const title = document.getElementById('new-cl-title').value.trim();
+            if(!title || tempChecklistItems.length === 0) return alert('Wpisz tytuł i dodaj punkty do oceny!');
+            
+            try {
+                await addDoc(checklistsCol, { title: title, items: tempChecklistItems, createdAt: Date.now() });
+                document.getElementById('new-cl-title').value = '';
+                tempChecklistItems = [];
+                renderTempChecklist();
+                alert('Wysłano do chmury! Dostępne na wszystkich urządzeniach.');
+            } catch (err) { alert('Błąd zapisu do chmury: ' + err.message); }
+        };
+
+        window.deleteChecklist = async function(docId) {
+            if(!currentUser) return alert('Brak dostępu do bazy danych.');
+            if(!confirm('Na pewno usunąć procedurę globalnie?')) return;
+            try {
+                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'checklists', docId));
+            } catch (err) { console.error("Błąd usuwania", err); }
+        };
+
+        function renderSavedChecklists() {
+            const container = document.getElementById('saved-checklists-container');
+            if(window.savedChecklists.length === 0) {
+                container.innerHTML = '<p class="text-sm text-gray-500">Brak procedur w bazie.</p>';
+                return;
+            }
+            container.innerHTML = window.savedChecklists.map(cl => `
+                <div class="bg-white p-3 rounded border border-gray-200 flex justify-between items-center shadow-sm">
+                    <div>
+                        <h4 class="font-bold text-blue-800">${cl.title}</h4>
+                        <p class="text-xs text-gray-500">${cl.items.length} punktów oceny</p>
+                    </div>
+                    <button onclick="deleteChecklist('${cl.id}')" class="bg-red-100 text-red-600 px-3 py-1 rounded text-sm hover:bg-red-200">Usuń</button>
+                </div>
+            `).join('');
+        }
+
+        function refreshExamChecklistDropdown() {
+            const select = document.getElementById('exam-checklist-select');
+            if(window.savedChecklists.length === 0) {
+                select.innerHTML = '<option value="">-- Baza procedur pusta --</option>';
+            } else {
+                select.innerHTML = '<option value="">-- Wybierz procedurę --</option>' + 
+                    window.savedChecklists.map(cl => `<option value="${cl.id}">${cl.title}</option>`).join('');
+            }
+        }
+
+        // --- ZARZĄDZANIE WIDEO I EGZAMINEM LOKALNYM ---
+        let mediaRecorder, recordedChunks = [];
+        let examStartTime, examInterval;
+        const videoElement = document.getElementById('video-element');
+        const placeholder = document.getElementById('video-placeholder');
+
+        window.loadStream = function() {
+            const videoSrc = document.getElementById('stream-url').value;
+            if (Hls.isSupported()) {
+                const hls = new Hls();
+                hls.loadSource(videoSrc);
+                hls.attachMedia(videoElement);
+                hls.on(Hls.Events.MANIFEST_PARSED, () => { videoElement.classList.remove('hidden'); placeholder.classList.add('hidden'); videoElement.play(); });
+            } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
+                videoElement.src = videoSrc;
+                videoElement.addEventListener('loadedmetadata', () => { videoElement.classList.remove('hidden'); placeholder.classList.add('hidden'); videoElement.play(); });
+            }
+        };
+
+        window.startExam = function() {
+            if(!currentUser) return alert('Błąd: Brak połączenia z bazą (Firebase). Nagrywanie wstrzymane.');
+
+            const student = document.getElementById('student-name').value.trim();
+            const clId = document.getElementById('exam-checklist-select').value;
+            if(!student || !clId) return alert('Wpisz dane studenta i wybierz checklistę!');
+            if(videoElement.paused || videoElement.classList.contains('hidden')) return alert('Najpierw załaduj wideo z kamery!');
+
+            const selectedCL = window.savedChecklists.find(c => c.id === clId);
+            document.getElementById('active-checklist-title').innerText = selectedCL.title;
+            document.getElementById('active-checklist-container').innerHTML = selectedCL.items.map(item => `
+                <label class="flex items-start space-x-3 cursor-pointer hover:bg-gray-100 p-2 rounded border border-gray-100 hover:border-blue-200 transition shadow-sm bg-white">
+                    <input type="checkbox" value="${item}" class="w-5 h-5 mt-0.5 exam-check-item"> 
+                    <span class="text-gray-800 leading-tight">${item}</span>
+                </label>
+            `).join('');
+
+            try {
+                const stream = videoElement.captureStream ? videoElement.captureStream() : videoElement.mozCaptureStream();
+                if(!stream) throw new Error("Brak wsparcia dla captureStream");
+                recordedChunks = [];
+                mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+                mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+                mediaRecorder.onstop = () => downloadVideoFile(student);
+                mediaRecorder.start();
+            } catch (err) { 
+                console.error(err);
+                alert("OSTRZEŻENIE: Przeglądarka na tym urządzeniu nie pozwala na nagrywanie wideo z ekranu. Raport tekstowy zostanie zapisany normalnie."); 
+            }
+
+            document.getElementById('start-panel').classList.add('hidden');
+            document.getElementById('active-panel').classList.remove('hidden');
+            document.getElementById('rec-indicator').classList.remove('hidden');
+            document.getElementById('current-student-display').innerText = student;
+            
+            examStartTime = new Date();
+            clearInterval(examInterval);
+            examInterval = setInterval(() => {
+                const d = Math.floor((new Date() - examStartTime) / 1000);
+                document.getElementById('exam-timer').innerText = `${String(Math.floor(d/60)).padStart(2,'0')}:${String(d%60).padStart(2,'0')}`;
+            }, 1000);
+        };
+
+        window.stopExam = function() {
+            if(!confirm('Zakończyć? Raport pobierze się na Twoje urządzenie.')) return;
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+
+            const student = document.getElementById('current-student-display').innerText;
+            const checks = document.querySelectorAll('.exam-check-item');
+            
+            let rep = `OSCE RAPORT\r\nStudent: ${student}\r\n=================\r\n`;
+            let pts = 0;
+            checks.forEach(cb => {
+                rep += (cb.checked ? "[ X ] " : "[   ] ") + cb.value + "\r\n";
+                if(cb.checked) pts++;
+            });
+            rep += `\r\nWYNIK: ${pts}/${checks.length}`;
+
+            const blob = new Blob([rep], { type: 'text/plain;charset=utf-8' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `Raport_${student}.txt`;
+            a.click();
+
+            clearInterval(examInterval);
+            document.getElementById('start-panel').classList.remove('hidden');
+            document.getElementById('active-panel').classList.add('hidden');
+            document.getElementById('rec-indicator').classList.add('hidden');
+        };
+
+        function downloadVideoFile(name) {
+            if(recordedChunks.length === 0) return;
+            const blob = new Blob(recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = `Wideo_${name}.webm`;
+            a.click(); window.URL.revokeObjectURL(url);
+        }
+
+        // --- NADAJNIK ZEGARA GLOBALNEGO ---
+        window.sendClockCommand = async function(cmd) {
+            if(!currentUser) return alert('Błąd połączenia z bazą danych (Firebase). Sprawdź konfigurację.');
+
+            const dur = parseInt(document.getElementById('clock-duration').value) || 10;
+            const warn = parseInt(document.getElementById('clock-warning').value) || 1;
+            
+            const targetEndTime = Date.now() + (dur * 60 * 1000); 
+
+            try {
+                await setDoc(clockDoc, {
+                    command: cmd,
+                    targetTime: targetEndTime,
+                    warningSec: warn * 60,
+                    updateId: Date.now() 
+                });
+            } catch (err) { alert('Błąd połączenia z siecią. Zegary nie otrzymały sygnału.'); console.error(err); }
+        };
+
+        // =========================================================
+        // LOGIKA ZEGARA ODBIORNIKA (Chmura)
+        // =========================================================
+        let clockInterval, targetEndTimeLocal = 0, warningThresholdLocal = 0, clockIsRunning = false;
+        let audioContext = null, warningPlayed = false, endPlayed = false;
+
+        function startClockListeners() {
+            if(!currentUser) {
+                document.getElementById('status-text').innerText = "BRAK KLUCZY BAZY DANYCH";
+                return;
+            }
+            
+            document.getElementById('status-text').innerText = "OCZEKIWANIE NA START";
+
+            onSnapshot(clockDoc, (docSnap) => {
+                if(docSnap.exists()) {
+                    handleClockSignal(docSnap.data());
+                }
+            }, (err) => {
+                console.error("Błąd nasłuchu zegara:", err);
+                document.getElementById('status-text').innerText = "BŁĄD POŁĄCZENIA";
+            });
+        }
+
+        window.unlockAudio = function() {
+            if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = audioContext.createOscillator(); osc.connect(audioContext.destination); osc.start(); osc.stop(audioContext.currentTime + 0.001);
+            document.getElementById('audio-unlock').style.display = 'none';
+        };
+
+        function playBeep(type) {
+            if (!audioContext) return; 
+            const osc = audioContext.createOscillator(); const gainNode = audioContext.createGain();
+            osc.connect(gainNode); gainNode.connect(audioContext.destination);
+            if (type === 'warning') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(800, audioContext.currentTime); gainNode.gain.setValueAtTime(1, audioContext.currentTime);
+                osc.start(); gainNode.gain.exponentialRampToValueAtTime(0.00001, audioContext.currentTime + 0.3); osc.stop(audioContext.currentTime + 0.3);
+                setTimeout(() => {
+                    const o2 = audioContext.createOscillator(); const g2 = audioContext.createGain(); o2.connect(g2); g2.connect(audioContext.destination);
+                    o2.frequency.setValueAtTime(800, audioContext.currentTime); o2.start(); g2.gain.exponentialRampToValueAtTime(0.00001, audioContext.currentTime + 0.3); o2.stop(audioContext.currentTime + 0.3);
+                }, 400);
+            } else if (type === 'end') {
+                osc.type = 'square'; osc.frequency.setValueAtTime(400, audioContext.currentTime); gainNode.gain.setValueAtTime(1, audioContext.currentTime);
+                osc.start(); gainNode.gain.exponentialRampToValueAtTime(0.00001, audioContext.currentTime + 1.5); osc.stop(audioContext.currentTime + 1.5);
+            }
+        }
+
+        function handleClockSignal(payload) {
+            const timeText = document.getElementById('time-text');
+            const statusText = document.getElementById('status-text');
+
+            if (payload.command === 'START') {
+                targetEndTimeLocal = payload.targetTime;
+                warningThresholdLocal = payload.warningSec;
+                warningPlayed = false; endPlayed = false; clockIsRunning = true;
+                clearInterval(clockInterval);
+                clockInterval = setInterval(tickClock, 100);
+                tickClock();
+            } 
+            else if (payload.command === 'STOP') {
+                clockIsRunning = false; clearInterval(clockInterval);
+                statusText.innerText = "ZATRZYMANY (Przez Egzaminatora)";
+                timeText.className = 'time-display state-ready';
+            }
+            else if (payload.command === 'RESET') {
+                clockIsRunning = false; clearInterval(clockInterval);
+                warningPlayed = false; endPlayed = false;
+                timeText.innerText = "00:00";
+                statusText.innerText = "OCZEKIWANIE NA START";
+                timeText.className = 'time-display state-ready';
+            }
+        }
+
+        function tickClock() {
+            if (!clockIsRunning) return;
+            const remaining = (targetEndTimeLocal - Date.now()) / 1000;
+            const timeText = document.getElementById('time-text');
+            const statusText = document.getElementById('status-text');
+
+            if (remaining <= 0) {
+                updateDisplay(0, timeText, statusText);
+                clearInterval(clockInterval); clockIsRunning = false;
+            } else { updateDisplay(remaining, timeText, statusText); }
+        }
+
+        function updateDisplay(secRemaining, timeText, statusText) {
+            const m = Math.floor(secRemaining / 60); const s = Math.floor(secRemaining % 60);
+            timeText.innerText = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+            timeText.className = 'time-display';
+
+            if (secRemaining === 0) {
+                timeText.classList.add('state-ended'); statusText.innerText = "KONIEC CZASU";
+                if (!endPlayed) { playBeep('end'); endPlayed = true; }
+            } else if (secRemaining <= warningThresholdLocal) {
+                timeText.classList.add('state-warning'); statusText.innerText = "OSTATNIE MINUTY";
+                if (!warningPlayed) { playBeep('warning'); warningPlayed = true; }
+            } else {
+                timeText.classList.add('state-running'); statusText.innerText = "STACJA TRWA";
+            }
+        }
+    </script>
+</body>
+</html>
